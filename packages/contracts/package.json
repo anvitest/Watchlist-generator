@@ -1,0 +1,9 @@
+{
+  "name": "@watchlist/contracts",
+  "private": true,
+  "type": "module",
+  "description": "Shared Watchlist-generator API types; add finalized contracts here.",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

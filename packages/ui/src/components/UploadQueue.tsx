@@ -1,3 +1,4 @@
+// Responsibility: render queued upload status; next, refine its reusable item presentation.
 export type UploadQueueItem = {
   id: string;
   name: string;

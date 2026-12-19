@@ -1,3 +1,4 @@
+// Responsibility: provide the shared image file picker; next, refine its reusable interaction API.
 import { useRef, useState } from "react";
 
 type ImageDropzoneProps = {
