@@ -7,6 +7,11 @@
   },
   "scripts": {
     "dev": "pnpm --filter @stream-discovery/web dev",
-    "build": "pnpm --filter @stream-discovery/web build"
+    "dev:all": "pnpm --parallel --filter \"./apps/*\" dev",
+    "dev:media-api": "pnpm --filter @stream-discovery/media-api dev",
+    "build": "pnpm -r --if-present build",
+    "lint": "pnpm --filter @stream-discovery/web lint",
+    "deploy:web": "pnpm --filter @stream-discovery/web deploy",
+    "deploy:media-api": "pnpm --filter @stream-discovery/media-api deploy"
   }
 }
