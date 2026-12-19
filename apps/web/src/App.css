@@ -1,0 +1,112 @@
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  color: #f6f4f1;
+  background: #11110f;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+}
+
+button {
+  font: inherit;
+}
+
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  border-bottom: 1px solid #333;
+  padding-bottom: 18px;
+}
+
+.brand {
+  color: #f2b84b;
+  font-size: 1.4rem;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.tagline,
+.intro > p:last-child,
+.card-info > p {
+  color: #aaa7a1;
+}
+
+.intro {
+  padding: 42px 0 24px;
+}
+
+.eyebrow {
+  color: #f2b84b;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+}
+
+.intro h1 {
+  margin: 8px 0;
+  font-size: clamp(1.8rem, 5vw, 3rem);
+}
+
+.catalogue {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 20px;
+}
+
+.card {
+  overflow: hidden;
+  border: 1px solid #30302e;
+  border-radius: 12px;
+  background: #1a1a18;
+}
+
+.poster {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  background: linear-gradient(135deg, #39362f, #171716);
+}
+
+.card-info {
+  padding: 12px;
+}
+
+.card-info h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.card-info > p {
+  margin: 6px 0 12px;
+  font-size: 0.85rem;
+}
+
+.card-info button {
+  width: 100%;
+  padding: 9px;
+  border: 1px solid #5b513e;
+  border-radius: 8px;
+  color: #f2b84b;
+  background: transparent;
+  cursor: pointer;
+}
+
+.card-info button:hover {
+  background: #2c271e;
+}
