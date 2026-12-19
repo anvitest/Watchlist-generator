@@ -1,4 +1,5 @@
 import { ImageLoader } from "./components/ImageLoader";
+import { AdminUpload } from "./components/AdminUpload";
 import "./App.css";
 
 const titles = [
@@ -29,6 +30,10 @@ const titles = [
 ];
 
 export default function App() {
+  if (window.location.pathname.replace(/\/+$/, "") === "/admin") {
+    return <AdminUpload />;
+  }
+
   return (
     <main className="page">
       <header className="header">
