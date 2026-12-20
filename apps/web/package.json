@@ -1,5 +1,5 @@
 {
-  "name": "web",
+  "name": "@watchlist/web",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -7,13 +7,19 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test:worker": "node --experimental-strip-types --test test/*.test.mjs",
+    "test:worker": "node --experimental-strip-types --test test/worker.test.mjs",
     "preview": "vite preview",
-    "deploy": "cf deploy"
+    "deploy": "cf deploy",
+    "test:firestore": "pnpm dlx firebase-tools@16.0.1 emulators:exec --only firestore --project watchlist-rules-test \"node --test test/firestore-rules.test.mjs\""
   },
   "dependencies": {
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "@watchlist/ui": "workspace:*",
+    "firebase": "^12.8.0",
+    "jose": "^6.1.0",
+    "aws4fetch": "^1.0.20",
+    "@watchlist/contracts": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.2.0",
@@ -25,6 +31,7 @@
     "oxlint": "^1.97.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.3",
-    "wrangler": "^4.176.0"
+    "wrangler": "^4.176.0",
+    "@firebase/rules-unit-testing": "^5.0.0"
   }
 }

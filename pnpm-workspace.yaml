@@ -4,3 +4,7 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: true
+  "@firebase/util": true
+  protobufjs: true
+minimumReleaseAgeExclude:
+  - cf@1.2.0

@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedInAs(uid) { return request.auth != null && request.auth.uid == uid; }
+    match /users/{uid} {
+      allow read, create, update, delete: if signedInAs(uid);
+      match /titleStates/{titleId} {
+        allow read, delete: if signedInAs(uid);
+        allow create, update: if signedInAs(uid)
+          && (!('rating' in request.resource.data) || request.resource.data.rating == null || (request.resource.data.rating is int && request.resource.data.rating >= 1 && request.resource.data.rating <= 5))
+          && (!('favorite' in request.resource.data) || request.resource.data.favorite is bool)
+          && (!('status' in request.resource.data) || request.resource.data.status == null || request.resource.data.status in ['planned', 'watched']);
+      }
+      match /lists/{listId} {
+        allow read, create, update, delete: if signedInAs(uid);
+        match /items/{titleId} { allow read, create, update, delete: if signedInAs(uid); }
+      }
+    }
+    // Catalogue data is intentionally served from published R2 objects via the Worker API.
+    match /{document=**} { allow read, write: if false; }
+  }
+}

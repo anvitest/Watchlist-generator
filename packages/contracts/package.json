@@ -1,0 +1,9 @@
+{
+  "name": "@watchlist/contracts",
+  "private": true,
+  "type": "module",
+  "description": "Shared public and API contracts for the Watchlist app.",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
