@@ -4,6 +4,12 @@ import { getAuthClient, getFirestoreClient, reauthenticateGoogle, signInWithGoog
 import { firebaseConfigured } from "./shared/config/env";
 import { addListTitle, createList, deleteAccount, getProfile, readLists, readTitleStates, saveProfile, saveTitleState, type UserTitleState } from "./shared/api/user-data";
 import { getCatalogue, type Title } from "./shared/api/catalogue";
+import {
+  createAdminTitle,
+  deleteAdminTitle,
+  getAdminTitles,
+  updateAdminTitle,
+} from "./features/admin-images/api/media-api";
 import { ImageLoader } from "./components/ImageLoader";
 import { Button } from "@watchlist/ui";
 import "@watchlist/ui/styles.css";
@@ -18,31 +24,29 @@ function providerSearchUrl(provider: string, title: string) {
 }
 function AdminPortal() {
   const [message, setMessage] = useState(""); const [busy, setBusy] = useState(false); const [items, setItems] = useState<Title[]>([]);
-  async function refresh() { const response = await fetch("/api/admin/titles"); if (response.ok) { const data = await response.json() as { items: Title[] }; setItems(data.items); } }
+  async function refresh() { setItems(await getAdminTitles()); }
   useEffect(() => {
     let active = true;
-    fetch("/api/admin/titles").then(async (response) => response.ok ? response.json() as Promise<{ items: Title[] }> : { items: [] }).then((data) => { if (active) setItems(data.items); });
+    getAdminTitles().then((items) => { if (active) setItems(items); }).catch((error: unknown) => { if (active) setMessage(error instanceof Error ? error.message : "Could not load titles."); });
     return () => { active = false; };
   }, []);
   async function replaceImage(item: Title, image: File) {
     const form = new FormData(); form.set("title", item.title); form.set("year", String(item.year)); form.set("kind", item.kind); form.set("overview", item.overview); form.set("services", item.services.join(", ")); form.set("image", image);
-    const response = await fetch(`/api/admin/titles/${item.id}`, { method: "PUT", body: form });
-    if (response.ok) { const data = await response.json() as { item: Title }; setItems((old) => old.map((current) => current.id === item.id ? data.item : current)); setMessage("Poster replaced."); }
-    else { const data = await response.json() as { error?: string }; setMessage(data.error ?? "Poster replacement failed."); }
+    try { const updated = await updateAdminTitle(item.id, form, "Poster replacement failed."); setItems((old) => old.map((current) => current.id === item.id ? updated : current)); setMessage("Poster replaced."); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Poster replacement failed."); }
   }
-  async function removeTitle(item: Title) { if (!confirm(`Delete ${item.title} and its image?`)) return; const response = await fetch(`/api/admin/titles/${item.id}`, { method: "DELETE" }); if (response.ok) { setItems((old) => old.filter((x) => x.id !== item.id)); setMessage("Title deleted."); } else setMessage("Delete failed."); }
+  async function removeTitle(item: Title) { if (!confirm(`Delete ${item.title} and its image?`)) return; try { await deleteAdminTitle(item.id); setItems((old) => old.filter((x) => x.id !== item.id)); setMessage("Title deleted."); } catch (error) { setMessage(error instanceof Error ? error.message : "Delete failed."); } }
   async function editTitle(item: Title) {
     const title = prompt("Title name", item.title); if (title === null) return;
     const yearText = prompt("Release year", String(item.year)); if (yearText === null) return;
     const overview = prompt("Short description", item.overview); if (overview === null) return;
     const services = prompt("Streaming services, comma separated", item.services.join(", ")); if (services === null) return;
-    const response = await fetch(`/api/admin/titles/${item.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, year: Number(yearText), kind: item.kind, overview, services: services.split(",").map((x) => x.trim()).filter(Boolean) }) });
-    if (response.ok) { await refresh(); setMessage("Title updated."); } else { const data = await response.json() as { error?: string }; setMessage(data.error ?? "Update failed."); }
+    try { await updateAdminTitle(item.id, { title, year: Number(yearText), kind: item.kind, overview, services: services.split(",").map((x) => x.trim()).filter(Boolean) }); await refresh(); setMessage("Title updated."); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Update failed."); }
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setBusy(true); setMessage(""); const form = e.currentTarget;
-    try { const response = await fetch("/api/admin/titles", { method: "POST", body: new FormData(form) }); const data = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(data.error ?? "Upload failed"); form.reset(); setMessage("Title published."); await refresh();
+    try { await createAdminTitle(new FormData(form)); form.reset(); setMessage("Title published."); await refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Upload failed"); } finally { setBusy(false); }
   }
   return <main className="admin-shell"><a href="/" className="brand">◉ watchlist</a><p className="eyebrow">CATALOGUE STUDIO</p><h1>Publish a title</h1><p className="muted">This page and its API require Cloudflare Access. Images are checked and published to R2.</p>

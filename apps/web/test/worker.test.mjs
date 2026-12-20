@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/worker.ts";
 
 function makeBucket(seed = []) {
@@ -17,7 +18,7 @@ function makeBucket(seed = []) {
 }
 const cacheStore = new Map();
 globalThis.caches = { default: { async match(req) { return cacheStore.get(new URL(req.url).pathname)?.clone(); }, async put(req, response) { cacheStore.set(new URL(req.url).pathname, response.clone()); }, async delete(req) { return cacheStore.delete(new URL(req.url).pathname); } } };
-function env(publicSeed = []) { return { PUBLIC_BUCKET: makeBucket(publicSeed), STAGING_BUCKET: makeBucket(), IMAGE_PUBLIC_BASE_URL: "https://pub-example.r2.dev", ASSETS: { async fetch() { return new Response("web asset"); } } }; }
+function env(publicSeed = []) { return { PUBLIC_BUCKET: makeBucket(publicSeed), STAGING_BUCKET: makeBucket(), IMAGE_PUBLIC_BASE_URL: "https://pub-example.r2.dev", ACCESS_TEAM_DOMAIN: "https://team.cloudflareaccess.com", R2_ACCOUNT_ID: "test-account", R2_ACCESS_KEY_ID: "test-access-key", R2_SECRET_ACCESS_KEY: "test-secret-key", AUD_TAG_FOR_ADMIN: "admin-audience", AUD_TAG_FOR_API: "api-audience", ADMIN_EMAILS: "admin@example.com", ASSETS: { async fetch() { return new Response("web asset"); } } }; }
 
 test("public catalogue reads only published title JSON and caches it briefly", async () => {
   cacheStore.clear();
@@ -39,9 +40,108 @@ test("admin API rejects requests without a Cloudflare Access identity", async ()
   assert.equal(response.status, 403); assert.equal((await response.json()).error, "Admin access required");
 });
 
-test("non-API routes are served from the static app", async () => {
-  const response = await worker.fetch(new Request("https://watchlist-generator.workers.dev/admin"), env());
+test("public non-API routes are served from the static app", async () => {
+  const response = await worker.fetch(new Request("https://watchlist-generator.workers.dev/"), env());
   assert.equal(await response.text(), "web asset");
+});
+
+test("admin routes require the audience configured for their path", async () => {
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = await exportJWK(publicKey);
+  Object.assign(jwk, { kid: "test-key", alg: "RS256", use: "sig" });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === "https://team.cloudflareaccess.com/cdn-cgi/access/certs") {
+      return Response.json({ keys: [jwk] });
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    async function tokenFor(audience) {
+      return new SignJWT({ email: "admin@example.com" })
+        .setProtectedHeader({ alg: "RS256", kid: "test-key" })
+        .setIssuer("https://team.cloudflareaccess.com")
+        .setAudience(audience)
+        .setExpirationTime("2m")
+        .sign(privateKey);
+    }
+
+    const adminToken = await tokenFor("admin-audience");
+    const adminPage = await worker.fetch(new Request(
+      "https://watchlist-generator.workers.dev/admin",
+      { headers: { "Cf-Access-Jwt-Assertion": adminToken } },
+    ), env());
+    const deniedApi = await worker.fetch(new Request(
+      "https://watchlist-generator.workers.dev/api/admin/titles",
+      { headers: { "Cf-Access-Jwt-Assertion": adminToken } },
+    ), env());
+    const apiToken = await tokenFor("api-audience");
+    const adminApi = await worker.fetch(new Request(
+      "https://watchlist-generator.workers.dev/api/admin/titles",
+      { headers: { "Cf-Access-Jwt-Assertion": apiToken } },
+    ), env());
+    const deniedPage = await worker.fetch(new Request(
+      "https://watchlist-generator.workers.dev/admin",
+      { headers: { "Cf-Access-Jwt-Assertion": apiToken } },
+    ), env());
+
+    assert.equal(adminPage.status, 200);
+    assert.equal(deniedApi.status, 403);
+    assert.equal(adminApi.status, 200);
+    assert.equal(deniedPage.status, 403);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("the media API creates short-lived upload URLs on the web Worker", async () => {
+  const e = env();
+  e.LOCAL_ADMIN_BYPASS = "true";
+  const response = await worker.fetch(
+    new Request("http://localhost:5173/api/admin/upload-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contentType: "image/png", size: 1024 }),
+    }),
+    e,
+  );
+  const result = await response.json();
+  const uploadUrl = new URL(result.uploadUrl);
+
+  assert.equal(response.status, 200);
+  assert.match(result.key, /^titles\/[0-9a-f-]+\.png$/);
+  assert.equal(uploadUrl.hostname, "test-account.r2.cloudflarestorage.com");
+  assert.equal(uploadUrl.searchParams.get("X-Amz-Expires"), "300");
+  assert.equal(result.expiresInSeconds, 300);
+});
+
+test("the media API rejects an invalid declared upload size", async () => {
+  const e = env();
+  e.LOCAL_ADMIN_BYPASS = "true";
+  const response = await worker.fetch(
+    new Request("http://localhost:5173/api/admin/upload-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contentType: "image/png",
+        size: 10 * 1024 * 1024 + 1,
+      }),
+    }),
+    e,
+  );
+
+  assert.equal(response.status, 400);
+});
+
+test("the media upload URL route only accepts POST", async () => {
+  const response = await worker.fetch(
+    new Request("https://watchlist-generator.workers.dev/api/admin/upload-url"),
+    env(),
+  );
+
+  assert.equal(response.status, 404);
 });
 
 test("admin upload stages, validates, and publishes the image and title", async () => {

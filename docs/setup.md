@@ -15,18 +15,21 @@ Create two R2 buckets in the account used by the Worker:
 - `watchlist-staging`: private; do not enable `r2.dev`.
 - `watchlist-images`: enable its public `r2.dev` endpoint for this POC and copy the exact URL, such as `https://pub-…r2.dev`.
 
-Update the `allowedOrigins` host in `apps/web/cloudflare.config.ts` to the hostname from that URL. Configure the `IMAGE_PUBLIC_BASE_URL` Worker secret with the full URL including `https://`. The bucket binding names are already declared in the Worker config. Uploads happen through Worker bindings, so bucket CORS is not needed.
+Update the `allowedOrigins` host in `apps/web/cloudflare.config.ts` to the hostname from that URL. Configure the `IMAGE_PUBLIC_BASE_URL` Worker secret with the full URL including `https://`. The bucket binding names are already declared in the Worker config. The title-management UI uploads through Worker bindings, so those requests do not need bucket CORS. If a browser uses the optional presigned upload endpoint, configure bucket CORS to allow the web origin, `PUT`, and the `Content-Type` header.
+
+For the optional presigned upload endpoint, create an R2 API token scoped to `watchlist-images` with object-write permission. Set its account ID, access key ID, and secret access key as Worker secrets; never store the values in source.
 
 ## 3. Cloudflare Access and Worker secrets
 
-Create an Access self-hosted application for the Worker hostname with policies covering `/admin*` and `/api/admin/*`. Allow only your administrator identity. In the Worker, set secrets:
+Configure Cloudflare Access applications/policies for the Worker hostname covering `/admin*` and `/api/admin/*`. Allow only your administrator identity. Set the corresponding Worker secrets:
 
 - `ACCESS_TEAM_DOMAIN`: `https://<team-name>.cloudflareaccess.com`.
-- `ACCESS_AUD`: the Access application's AUD tag.
+- `AUD_TAG_FOR_ADMIN`: the Access AUD tag for `/admin*`.
+- `AUD_TAG_FOR_API`: the Access AUD tag for `/api/admin/*`.
 - `ADMIN_EMAILS`: comma-separated lowercase admin email addresses.
-- `IMAGE_PUBLIC_BASE_URL`: the complete public R2 endpoint.
+- `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`: scoped R2 API credentials for the presigned upload endpoint.
 
-The admin API checks both the signed Access assertion and the allowlist. Do not add an admin bypass secret to production. In development mode, the Worker enables a local bypass only when the request host is localhost. Production builds set `LOCAL_ADMIN_BYPASS` to false.
+The Worker selects the audience tag by request path, validates the signed Access assertion, and checks the email allowlist. `ACCESS_AUD` is not required. `IMAGE_PUBLIC_BASE_URL` is configured with the R2 bucket in section 2. Do not add an admin bypass secret to production. In development mode, the Worker enables a local bypass only when the request host is localhost. Production builds set `LOCAL_ADMIN_BYPASS` to false.
 
 ## 4. Image transformations
 
@@ -34,7 +37,7 @@ The admin API checks both the signed Access assertion and the allowlist. Do not 
 
 ## 5. GitHub deployment
 
-Keep the existing repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the token needs permission to deploy Workers. The workflow builds and deploys only `apps/web` as `watchlist-generator`. Add the same Firebase `VITE_FIREBASE_*` values as GitHub Actions repository variables so the production bundle has Firebase configuration. Set the four runtime Worker secrets in the Cloudflare dashboard after the Worker is created. Do not create a second Worker deployment pipeline.
+Keep the existing repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the token needs permission to deploy Workers. The workflow builds and deploys only `apps/web` as `watchlist-generator`. Add the same Firebase `VITE_FIREBASE_*` values as GitHub Actions repository variables so the production bundle has Firebase configuration. Set the runtime Worker secrets in the Cloudflare dashboard after the Worker is created. Do not create a second Worker deployment pipeline.
 
 ## 6. First end-to-end check
 

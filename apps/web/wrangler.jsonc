@@ -10,7 +10,11 @@
   },
   "r2_buckets": [
     {
-      "binding": "R2_BUCKET",
+      "binding": "STAGING_BUCKET",
+      "bucket_name": "watchlist-staging"
+    },
+    {
+      "binding": "PUBLIC_BUCKET",
       "bucket_name": "watchlist-images"
     }
   ],

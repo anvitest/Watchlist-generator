@@ -1,6 +1,6 @@
 # Watchlist Generator POC
 
-A single Cloudflare Worker serves the React discovery site, the Access-protected catalogue portal, and the API. R2 stores published poster images and title records. Firebase Authentication and Firestore store each signed-in user's private profile and watch data.
+The `apps/web` Cloudflare Worker serves the React discovery site, catalogue API, and Access-protected title portal. The title-management UI uploads images through the Worker for byte validation and staging; the Worker also exposes an authenticated `/api/admin/upload-url` endpoint for direct R2 uploads. Firebase Authentication and Firestore store each signed-in user's private profile and watch data.
 
 ## Local setup
 
@@ -19,7 +19,8 @@ Set up Firebase to enable Google sign-in and saved preferences; without Firebase
 
 ## Workspace layout
 
-- `apps/web`: React app, one Worker entrypoint, public catalogue and Access-gated title management API.
+- `apps/web`: React app and the single `watchlist-generator` Worker.
+- `apps/web/src/worker.ts`: Worker entrypoint; `apps/web/src/worker/` separates Access authentication, request routing, validation, catalogue operations, and R2 image storage.
 - `packages/ui`: reusable React UI package imported by the app.
 - `packages/contracts`: shared public catalogue contract.
 - `firestore.rules`: owner-only rules for user profile, title state, and lists.
@@ -36,4 +37,4 @@ pnpm test:firestore
 pnpm firebase:emulators
 ```
 
-No deployment is performed by these local commands. Push to `main` deploys through the existing GitHub Actions workflow once its Cloudflare secrets are configured.
+The root `pnpm build` command builds the web app and its Worker. Pushes to `main` deploy the same `watchlist-generator` Worker through the existing GitHub Actions workflow.
