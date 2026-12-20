@@ -1,0 +1,5 @@
+# Local Worker secret values. Replace these placeholders with your R2 and Access settings.
+IMAGE_PUBLIC_BASE_URL=https://pub-<your-bucket-id>.r2.dev
+ACCESS_TEAM_DOMAIN=https://<your-team>.cloudflareaccess.com
+ACCESS_AUD=your-access-application-audience
+ADMIN_EMAILS=you@example.com

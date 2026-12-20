@@ -1,524 +1,145 @@
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_MULTIPART_OVERHEAD_BYTES = 16 * 1024;
+import { createRemoteJWKSet, jwtVerify } from "jose";
 
-interface ImageBucket {
-	list(options: {
-		prefix: string;
-		limit: number;
-		cursor?: string;
-		include: ("httpMetadata" | "customMetadata")[];
-	}): Promise<{
-		objects: R2ListObject[];
-		truncated: boolean;
-		cursor?: string;
-	}>;
-	get(key: string): Promise<R2ObjectBody | null>;
-	put(
-		key: string,
-		value: ArrayBuffer | ReadableStream<Uint8Array>,
-		options: {
-			httpMetadata: ImageHTTPMetadata;
-			customMetadata: { title: string; details: string };
-		},
-	): Promise<unknown>;
+interface Title { id: string; title: string; year: number; kind: "Movie" | "Series"; overview: string; services: string[]; imageKey: string; imageUrl: string; updatedAt: string; }
+interface Bucket {
+  list(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{ objects: Array<{ key: string; uploaded: Date }>; truncated: boolean; cursor?: string }>;
+  get(key: string): Promise<{ json<T>(): Promise<T>; arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  put(key: string, value: string | ArrayBuffer, options?: { httpMetadata?: { contentType?: string; cacheControl?: string } }): Promise<unknown>;
+  delete(key: string): Promise<void>;
 }
-
-interface ImageHTTPMetadata {
-	contentType?: string;
-	contentLanguage?: string;
-	contentDisposition?: string;
-	contentEncoding?: string;
-	cacheControl?: string;
-	cacheExpiry?: Date;
+interface Env {
+  ASSETS: { fetch(request: Request): Promise<Response> };
+  STAGING_BUCKET: Bucket; PUBLIC_BUCKET: Bucket;
+  IMAGE_PUBLIC_BASE_URL: string; ACCESS_TEAM_DOMAIN: string; ACCESS_AUD: string; ADMIN_EMAILS: string;
+  LOCAL_ADMIN_BYPASS?: string;
 }
+const edgeCache = () => (globalThis.caches as unknown as { default: Cache }).default;
+const MAX_BYTES = 5 * 1024 * 1024;
+const types = new Set(["image/jpeg", "image/png", "image/webp"]);
+const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+const safeId = (s: string) => /^[a-zA-Z0-9_-]{1,80}$/.test(s);
 
-interface R2ListObject {
-	key: string;
-	size: number;
-	uploaded: Date;
-	httpMetadata?: ImageHTTPMetadata;
-	customMetadata?: Record<string, string>;
+async function isAdmin(request: Request, env: Env): Promise<boolean> {
+  if (env.LOCAL_ADMIN_BYPASS === "true" && new URL(request.url).hostname === "localhost") return true;
+  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (!token || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !env.ADMIN_EMAILS) return false;
+  try {
+    const issuer = env.ACCESS_TEAM_DOMAIN.replace(/\/$/, "");
+    const jwks = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
+    const { payload } = await jwtVerify(token, jwks, { issuer, audience: env.ACCESS_AUD });
+    const email = String(payload.email ?? "").toLowerCase();
+    return env.ADMIN_EMAILS.split(",").map((x) => x.trim().toLowerCase()).includes(email);
+  } catch { return false; }
 }
-
-interface R2ObjectBody extends R2ListObject {
-	body: ReadableStream<Uint8Array>;
+function imageUrl(env: Env, key: string) { return `${env.IMAGE_PUBLIC_BASE_URL.replace(/\/$/, "")}/${key.split("/").map(encodeURIComponent).join("/")}`; }
+async function catalogue(env: Env) {
+  const keys: string[] = []; let cursor: string | undefined;
+  do {
+    const page = await env.PUBLIC_BUCKET.list({ prefix: "catalogue/", limit: 1000, ...(cursor ? { cursor } : {}) });
+    keys.push(...page.objects.filter((o) => o.key.endsWith(".json")).map((o) => o.key));
+    if (page.truncated && !page.cursor) throw new Error("R2 catalogue listing omitted its continuation cursor");
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const rows = await Promise.all(keys.map(async (key) => {
+    try { return await (await env.PUBLIC_BUCKET.get(key))?.json<Title>(); } catch { return undefined; }
+  }));
+  return rows.filter((x): x is Title => Boolean(x)).sort((a, b) => a.title.localeCompare(b.title));
 }
-
-export interface UploadEnvironment {
-	R2_BUCKET?: ImageBucket;
-	IMAGE_PUBLIC_BASE_URL?: string;
-	UPLOAD_SECRET?: string;
-	ASSETS?: { fetch(request: Request): Promise<Response> };
+function sniff(bytes: Uint8Array): string | undefined {
+  if (bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") return "image/webp";
 }
-
-interface SupportedImage {
-	contentType: "image/png" | "image/jpeg" | "image/webp";
-	extension: "png" | "jpg" | "webp";
+function validTitle(value: unknown): Omit<Title, "id" | "imageKey" | "imageUrl" | "updatedAt"> | null {
+  if (!value || typeof value !== "object") return null;
+  const x = value as Record<string, unknown>;
+  const title = typeof x.title === "string" ? x.title.trim() : "";
+  const overview = typeof x.overview === "string" ? x.overview.trim() : "";
+  const year = Number(x.year); const kind = x.kind === "Series" ? "Series" : "Movie";
+  const services = Array.isArray(x.services) ? x.services.filter((s): s is string => typeof s === "string").slice(0, 10) : [];
+  if (!title || title.length > 120 || !Number.isInteger(year) || year < 1888 || year > 2200 || overview.length > 2000) return null;
+  return { title, year, kind, overview, services };
 }
-
-interface ImageItem {
-	key: string;
-	title: string;
-	details: string;
-	url: string;
-	contentType: string;
-	size: number;
-	uploadedAt: string;
+async function handleApi(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url); const path = url.pathname;
+  if (path === "/api/catalogue" && request.method === "GET") {
+    const cache = edgeCache(); const cacheKey = new Request(new URL("/api/catalogue", url.origin));
+    const hit = await cache.match(cacheKey); if (hit) return hit;
+    const response = Response.json({ items: await catalogue(env) }, { headers: { "Cache-Control": "public, max-age=30, s-maxage=30, stale-while-revalidate=60" } });
+    await cache.put(cacheKey, response.clone()); return response;
+  }
+  if (!path.startsWith("/api/admin/")) return json({ error: "Not found" }, 404);
+  if (!(await isAdmin(request, env))) return json({ error: "Admin access required" }, 403);
+  if (path === "/api/admin/titles" && request.method === "GET") return json({ items: await catalogue(env) });
+  if (path === "/api/admin/titles" && request.method === "POST") {
+    const contentLength = Number(request.headers.get("content-length") ?? 0);
+    if (contentLength > MAX_BYTES + 128 * 1024) return json({ error: "Image must be 5 MB or smaller." }, 413);
+    const form = await request.formData(); const fields = validTitle({ title: form.get("title"), year: form.get("year"), kind: form.get("kind"), overview: form.get("overview"), services: String(form.get("services") ?? "").split(",").map((s) => s.trim()).filter(Boolean) });
+    const image = form.get("image");
+    if (!fields || !(image instanceof File) || !types.has(image.type) || image.size < 1 || image.size > MAX_BYTES) return json({ error: "Enter valid title details and a JPEG, PNG, or WebP image up to 5 MB." }, 400);
+    const id = crypto.randomUUID(); const ext = image.type === "image/jpeg" ? "jpg" : image.type.slice(6); const stageKey = `pending/${id}.${ext}`; const imageKey = `images/${id}.${ext}`;
+    const body = await image.arrayBuffer(); const detected = sniff(new Uint8Array(body));
+    if (detected !== image.type) return json({ error: "The file content does not match its image type." }, 415);
+    try {
+      await env.STAGING_BUCKET.put(stageKey, body, { httpMetadata: { contentType: detected } });
+      const staged = await env.STAGING_BUCKET.get(stageKey); if (!staged) throw new Error("Staged image missing");
+      const verified = await staged.arrayBuffer(); if (verified.byteLength > MAX_BYTES || sniff(new Uint8Array(verified)) !== detected) throw new Error("Staged image validation failed");
+      await env.PUBLIC_BUCKET.put(imageKey, verified, { httpMetadata: { contentType: detected, cacheControl: "public, max-age=31536000, immutable" } });
+      const item: Title = { id, ...fields, imageKey, imageUrl: imageUrl(env, imageKey), updatedAt: new Date().toISOString() };
+      await env.PUBLIC_BUCKET.put(`catalogue/${id}.json`, JSON.stringify(item), { httpMetadata: { contentType: "application/json", cacheControl: "public, max-age=60" } });
+      await env.STAGING_BUCKET.delete(stageKey);
+      await edgeCache().delete(new Request(new URL("/api/catalogue", url.origin)));
+      return json({ item }, 201);
+    } catch (e) { await Promise.allSettled([env.STAGING_BUCKET.delete(stageKey), env.PUBLIC_BUCKET.delete(imageKey)]); console.error("catalogue publish failed", e); return json({ error: "Could not publish this title. Check the R2 bindings and try again." }, 500); }
+  }
+  const match = path.match(/^\/api\/admin\/titles\/([\w-]+)$/);
+  if (match && !safeId(match[1])) return json({ error: "Invalid title ID" }, 400);
+  if (match && request.method === "PUT") {
+    const contentLength = Number(request.headers.get("content-length") ?? 0);
+    if (contentLength > MAX_BYTES + 128 * 1024) return json({ error: "Image must be 5 MB or smaller." }, 413);
+    const contentType = request.headers.get("content-type") ?? "";
+    let raw: unknown; let replacement: File | null = null;
+    if (contentType.toLowerCase().startsWith("multipart/form-data")) {
+      const form = await request.formData();
+      raw = { title: form.get("title"), year: form.get("year"), kind: form.get("kind"), overview: form.get("overview"), services: String(form.get("services") ?? "").split(",").map((service) => service.trim()).filter(Boolean) };
+      const image = form.get("image"); if (image instanceof File && image.size > 0) replacement = image;
+    } else raw = await request.json().catch(() => null);
+    const fields = validTitle(raw); if (!fields) return json({ error: "Invalid title details" }, 400);
+    if (replacement && (replacement.size > MAX_BYTES || !types.has(replacement.type))) return json({ error: "Use a JPEG, PNG, or WebP image up to 5 MB." }, 400);
+    const key = `catalogue/${match[1]}.json`; const found = await env.PUBLIC_BUCKET.get(key); if (!found) return json({ error: "Title not found" }, 404);
+    const old = await found.json<Title>(); let nextImageKey = old.imageKey; let stageKey: string | undefined; let replacementPublished = false;
+    try {
+      if (replacement) {
+        const body = await replacement.arrayBuffer(); const detected = sniff(new Uint8Array(body));
+        if (detected !== replacement.type) return json({ error: "The file content does not match its image type." }, 415);
+        const id = crypto.randomUUID(); const ext = detected === "image/jpeg" ? "jpg" : detected.slice(6);
+        stageKey = `pending/${id}.${ext}`; nextImageKey = `images/${id}.${ext}`;
+        await env.STAGING_BUCKET.put(stageKey, body, { httpMetadata: { contentType: detected } });
+        const staged = await env.STAGING_BUCKET.get(stageKey); if (!staged) throw new Error("Staged replacement image missing");
+        const verified = await staged.arrayBuffer();
+        if (verified.byteLength > MAX_BYTES || sniff(new Uint8Array(verified)) !== detected) throw new Error("Staged replacement image validation failed");
+        await env.PUBLIC_BUCKET.put(nextImageKey, verified, { httpMetadata: { contentType: detected, cacheControl: "public, max-age=31536000, immutable" } });
+        replacementPublished = true;
+      }
+      const item: Title = { ...old, ...fields, imageKey: nextImageKey, imageUrl: imageUrl(env, nextImageKey), updatedAt: new Date().toISOString() };
+      await env.PUBLIC_BUCKET.put(key, JSON.stringify(item), { httpMetadata: { contentType: "application/json", cacheControl: "public, max-age=60" } });
+      if (replacement && old.imageKey !== nextImageKey) await env.PUBLIC_BUCKET.delete(old.imageKey).catch((error) => console.warn("Old image cleanup failed", error));
+      if (stageKey) await env.STAGING_BUCKET.delete(stageKey);
+      await edgeCache().delete(new Request(new URL("/api/catalogue", url.origin))); return json({ item });
+    } catch (error) {
+      if (stageKey) await env.STAGING_BUCKET.delete(stageKey).catch(() => {});
+      if (replacementPublished) await env.PUBLIC_BUCKET.delete(nextImageKey).catch(() => {});
+      throw error;
+    }
+  }
+  if (match && request.method === "DELETE") {
+    const key = `catalogue/${match[1]}.json`; const found = await env.PUBLIC_BUCKET.get(key); if (!found) return json({ error: "Title not found" }, 404);
+    const item = await found.json<Title>(); await env.PUBLIC_BUCKET.delete(key); await env.PUBLIC_BUCKET.delete(item.imageKey); await edgeCache().delete(new Request(new URL("/api/catalogue", url.origin))); return json({ ok: true });
+  }
+  return json({ error: "Not found" }, 404);
 }
-
-function jsonResponse(body: unknown, status: number): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: {
-			"Content-Type": "application/json; charset=utf-8",
-			"Cache-Control": "no-store",
-		},
-	});
-}
-
-function detectImage(bytes: Uint8Array): SupportedImage | undefined {
-	if (
-		bytes.length >= 8 &&
-		bytes[0] === 0x89 &&
-		bytes[1] === 0x50 &&
-		bytes[2] === 0x4e &&
-		bytes[3] === 0x47 &&
-		bytes[4] === 0x0d &&
-		bytes[5] === 0x0a &&
-		bytes[6] === 0x1a &&
-		bytes[7] === 0x0a
-	) {
-		return { contentType: "image/png", extension: "png" };
-	}
-
-	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-		return { contentType: "image/jpeg", extension: "jpg" };
-	}
-
-	if (
-		bytes.length >= 12 &&
-		String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF" &&
-		String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP"
-	) {
-		return { contentType: "image/webp", extension: "webp" };
-	}
-}
-
-function publicImageBase(value: string | undefined): URL | undefined {
-	if (!value) return undefined;
-	try {
-		const url = new URL(value);
-		if (
-			url.protocol !== "https:" ||
-			url.username ||
-			url.password ||
-			url.search ||
-			url.hash
-		) {
-			return undefined;
-		}
-		url.pathname = `${url.pathname.replace(/\/+$/, "")}/`;
-		return url;
-	} catch {
-		return undefined;
-	}
-}
-
-function contentTypeFromKey(key: string): string | undefined {
-	switch (key.slice(key.lastIndexOf(".") + 1).toLowerCase()) {
-		case "png":
-			return "image/png";
-		case "jpg":
-		case "jpeg":
-			return "image/jpeg";
-		case "webp":
-			return "image/webp";
-		case "gif":
-			return "image/gif";
-		case "avif":
-			return "image/avif";
-		case "bmp":
-			return "image/bmp";
-		case "svg":
-			return "image/svg+xml";
-		case "tif":
-		case "tiff":
-			return "image/tiff";
-		default:
-			return undefined;
-	}
-}
-
-function isSafeObjectKey(key: string): boolean {
-	return (
-		key.length > 0 &&
-		key.length <= 1024 &&
-		!key.includes("\\") &&
-		!hasControlCharacters(key) &&
-		key.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..")
-	);
-}
-
-function isImageObject(object: R2ListObject): boolean {
-	return (
-		object.httpMetadata?.contentType?.toLowerCase().startsWith("image/") === true ||
-		contentTypeFromKey(object.key) !== undefined
-	);
-}
-
-function publicImageUrl(key: string, baseUrl: URL): string {
-	const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-	return `${baseUrl.href.replace(/\/+$/, "")}/${encodedKey}`;
-}
-
-function imageItem(object: R2ListObject, baseUrl: URL): ImageItem {
-	const fileName = object.key.slice(object.key.lastIndexOf("/") + 1);
-	const fallbackTitle = fileName.replace(/\.[^.]+$/, "") || "Untitled image";
-	return {
-		key: object.key,
-		title: (object.customMetadata?.title?.trim() || fallbackTitle).slice(0, 120),
-		details: (object.customMetadata?.details ?? "").slice(0, 1000),
-		url: publicImageUrl(object.key, baseUrl),
-		contentType:
-			(object.httpMetadata?.contentType?.toLowerCase().startsWith("image/")
-				? object.httpMetadata.contentType
-				: undefined) ??
-			contentTypeFromKey(object.key) ??
-			"application/octet-stream",
-		size: object.size,
-		uploadedAt: object.uploaded.toISOString(),
-	};
-}
-
-function hasControlCharacters(value: string): boolean {
-	return Array.from(value).some((character) => {
-		const code = character.charCodeAt(0);
-		return code <= 0x1f || code === 0x7f;
-	});
-}
-
-function hasValidUploadSecret(
-	authorization: string | null,
-	expectedSecret: string,
-): boolean {
-	if (!authorization?.toLowerCase().startsWith("bearer ")) return false;
-	const supplied = new TextEncoder().encode(authorization.slice(7));
-	const expected = new TextEncoder().encode(expectedSecret);
-	let difference = supplied.length ^ expected.length;
-	for (let index = 0; index < Math.max(supplied.length, expected.length); index++) {
-		difference |= (supplied[index] ?? 0) ^ (expected[index] ?? 0);
-	}
-	return difference === 0;
-}
-
-async function readBoundedBody(
-	request: Request,
-	maxBytes: number,
-): Promise<ArrayBuffer | null | undefined> {
-	if (!request.body) return null;
-
-	const reader = request.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			size += value.byteLength;
-			if (size > maxBytes) {
-				await reader.cancel();
-				return undefined;
-			}
-			chunks.push(value);
-		}
-	} finally {
-		reader.releaseLock();
-	}
-
-	const content = new Uint8Array(size);
-	let offset = 0;
-	for (const chunk of chunks) {
-		content.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return content.buffer;
-}
-
-async function parseMultipartForm(request: Request): Promise<FormData | Response> {
-	const contentType = request.headers.get("Content-Type");
-	if (!contentType?.toLowerCase().startsWith("multipart/form-data;")) {
-		return jsonResponse({ error: "Expected a multipart form with title and image fields." }, 400);
-	}
-
-	const contentLength = request.headers.get("Content-Length");
-	if (
-		contentLength !== null &&
-		(!/^\d+$/.test(contentLength) ||
-			Number(contentLength) > MAX_IMAGE_BYTES + MAX_MULTIPART_OVERHEAD_BYTES)
-	) {
-		return jsonResponse({ error: "The image must be 5 MB or smaller." }, 413);
-	}
-
-	let body: ArrayBuffer | null | undefined;
-	try {
-		body = await readBoundedBody(
-			request,
-			MAX_IMAGE_BYTES + MAX_MULTIPART_OVERHEAD_BYTES,
-		);
-	} catch {
-		return jsonResponse({ error: "The upload body could not be read." }, 400);
-	}
-	if (body === undefined) {
-		return jsonResponse({ error: "The image must be 5 MB or smaller." }, 413);
-	}
-	if (body === null || body.byteLength === 0) {
-		return jsonResponse({ error: "The upload form is empty." }, 400);
-	}
-
-	try {
-		return await new Request(request.url, {
-			method: "POST",
-			headers: { "Content-Type": contentType },
-			body,
-		}).formData();
-	} catch {
-		return jsonResponse({ error: "The upload form could not be read." }, 400);
-	}
-}
-
-function imageMetadata(form: FormData): { title: string; details: string } | Response {
-	const rawTitle = form.get("title");
-	const rawDetails = form.get("details");
-	if (
-		typeof rawTitle !== "string" ||
-		(rawDetails !== null && typeof rawDetails !== "string")
-	) {
-		return jsonResponse({ error: "Title and details must be text fields." }, 400);
-	}
-	const title = rawTitle.trim();
-	const details = typeof rawDetails === "string" ? rawDetails.trim() : "";
-	if (!title || title.length > 120 || hasControlCharacters(title)) {
-		return jsonResponse({ error: "Title must be 1 to 120 characters." }, 400);
-	}
-	if (details.length > 1000) {
-		return jsonResponse({ error: "Details must be 1000 characters or fewer." }, 400);
-	}
-	return { title, details };
-}
-
-async function saveNewImage(
-	form: FormData,
-	bucket: ImageBucket,
-	baseUrl: URL,
-): Promise<Response> {
-	const metadata = imageMetadata(form);
-	if (metadata instanceof Response) return metadata;
-	const image = form.get("image");
-	if (!(image instanceof File)) {
-		return jsonResponse({ error: "An image file is required." }, 400);
-	}
-	if (image.size === 0 || image.size > MAX_IMAGE_BYTES) {
-		return jsonResponse({ error: "The image must be between 1 byte and 5 MB." }, 413);
-	}
-
-	const content = await image.arrayBuffer();
-	const detectedImage = detectImage(new Uint8Array(content));
-	if (!detectedImage || image.type !== detectedImage.contentType) {
-		return jsonResponse({ error: "Use a valid PNG, JPEG, or WebP image." }, 415);
-	}
-
-	const key = `images/${crypto.randomUUID()}.${detectedImage.extension}`;
-	try {
-		await bucket.put(key, content, {
-			httpMetadata: { contentType: detectedImage.contentType },
-			customMetadata: metadata,
-		});
-	} catch (error) {
-		console.error("R2 image upload failed.", error);
-		return jsonResponse({ error: "Image storage failed. Please try again." }, 500);
-	}
-
-	return jsonResponse({
-		key,
-		...metadata,
-		url: publicImageUrl(key, baseUrl),
-		contentType: detectedImage.contentType,
-		size: content.byteLength,
-		uploadedAt: new Date().toISOString(),
-	}, 201);
-}
-
-async function listImages(
-	request: Request,
-	bucket: ImageBucket,
-	baseUrl: URL,
-): Promise<Response> {
-	const cursor = new URL(request.url).searchParams.get("cursor") || undefined;
-	if (cursor && (cursor.length > 2048 || hasControlCharacters(cursor))) {
-		return jsonResponse({ error: "The page cursor is invalid." }, 400);
-	}
-	try {
-		const page = await bucket.list({
-			prefix: "",
-			limit: 50,
-			include: ["httpMetadata", "customMetadata"],
-			...(cursor ? { cursor } : {}),
-		});
-		if (page.truncated && !page.cursor) {
-			console.error("R2 image list omitted its continuation cursor.");
-			return jsonResponse({ error: "Image listing could not be continued." }, 500);
-		}
-		return jsonResponse({
-			items: page.objects
-				.filter((object) => isSafeObjectKey(object.key) && isImageObject(object))
-				.map((object) => imageItem(object, baseUrl)),
-			cursor: page.truncated ? page.cursor : null,
-		}, 200);
-	} catch (error) {
-		console.error("R2 image listing failed.", error);
-		return jsonResponse({ error: "Image listing failed. Please try again." }, 500);
-	}
-}
-
-async function updateImage(
-	form: FormData,
-	bucket: ImageBucket,
-	baseUrl: URL,
-): Promise<Response> {
-	const key = form.get("key");
-	if (typeof key !== "string" || !isSafeObjectKey(key)) {
-		return jsonResponse({ error: "The image key is invalid." }, 400);
-	}
-	const metadata = imageMetadata(form);
-	if (metadata instanceof Response) return metadata;
-
-	const formImage = form.get("image");
-	if (formImage !== null && !(formImage instanceof File)) {
-		return jsonResponse({ error: "Replacement image must be a file." }, 400);
-	}
-	if (formImage instanceof File && (formImage.size === 0 || formImage.size > MAX_IMAGE_BYTES)) {
-		return jsonResponse({ error: "The image must be between 1 byte and 5 MB." }, 413);
-	}
-
-	let existing: R2ObjectBody | null;
-	try {
-		existing = await bucket.get(key);
-	} catch (error) {
-		console.error("R2 image read failed.", error);
-		return jsonResponse({ error: "Image could not be read. Please try again." }, 500);
-	}
-	if (!existing) {
-		return jsonResponse({ error: "Image not found." }, 404);
-	}
-
-	let value: ArrayBuffer | ReadableStream<Uint8Array> = existing.body;
-	let contentType =
-		(existing.httpMetadata?.contentType?.toLowerCase().startsWith("image/")
-			? existing.httpMetadata.contentType
-			: undefined) ??
-		contentTypeFromKey(key) ??
-		"application/octet-stream";
-	let httpMetadata: ImageHTTPMetadata = {
-		...(existing.httpMetadata ?? {}),
-		contentType,
-	};
-	if (!isImageObject(existing)) {
-		return jsonResponse({ error: "The selected object is not an image." }, 415);
-	}
-	let size = existing.size;
-	if (formImage instanceof File) {
-		const content = await formImage.arrayBuffer();
-		const detectedImage = detectImage(new Uint8Array(content));
-		if (!detectedImage || formImage.type !== detectedImage.contentType) {
-			return jsonResponse({ error: "Use a valid PNG, JPEG, or WebP image." }, 415);
-		}
-		value = content;
-		contentType = detectedImage.contentType;
-		httpMetadata = { contentType };
-		size = content.byteLength;
-	}
-
-	try {
-		await bucket.put(key, value, {
-			httpMetadata,
-			customMetadata: { ...(existing.customMetadata ?? {}), ...metadata },
-		});
-	} catch (error) {
-		console.error("R2 image update failed.", error);
-		return jsonResponse({ error: "Image update failed. Please try again." }, 500);
-	}
-
-	return jsonResponse({
-		key,
-		...metadata,
-		url: publicImageUrl(key, baseUrl),
-		contentType,
-		size,
-		uploadedAt: new Date().toISOString(),
-	}, 200);
-}
-
-function authorizationError(request: Request, env: UploadEnvironment): Response | undefined {
-	if (!env.UPLOAD_SECRET) {
-		return jsonResponse({ error: "Upload authentication is not configured." }, 503);
-	}
-	if (!hasValidUploadSecret(request.headers.get("Authorization"), env.UPLOAD_SECRET)) {
-		const response = jsonResponse({ error: "A valid upload secret is required." }, 401);
-		response.headers.set("WWW-Authenticate", "Bearer");
-		return response;
-	}
-
-	const origin = request.headers.get("Origin");
-	if (
-		(origin !== null && origin !== new URL(request.url).origin) ||
-		(request.method !== "GET" && origin !== new URL(request.url).origin)
-	) {
-		return jsonResponse({ error: "Requests must come from this site." }, 403);
-	}
-}
-
-export async function handleImages(
-	request: Request,
-	env: UploadEnvironment,
-): Promise<Response> {
-	if (!["GET", "POST", "PUT"].includes(request.method)) {
-		const response = jsonResponse({ error: "Method not allowed." }, 405);
-		response.headers.set("Allow", "GET, POST, PUT");
-		return response;
-	}
-
-	const authError = authorizationError(request, env);
-	if (authError) return authError;
-
-	const baseUrl = publicImageBase(env.IMAGE_PUBLIC_BASE_URL);
-	if (!env.R2_BUCKET || !baseUrl) {
-		return jsonResponse({ error: "Image storage is not configured yet." }, 503);
-	}
-
-	if (request.method === "GET") {
-		return listImages(request, env.R2_BUCKET, baseUrl);
-	}
-
-	const form = await parseMultipartForm(request);
-	if (form instanceof Response) return form;
-	if (request.method === "POST") {
-		return saveNewImage(form, env.R2_BUCKET, baseUrl);
-	}
-	return updateImage(form, env.R2_BUCKET, baseUrl);
-}
-
-export default {
-	async fetch(request: Request, env: UploadEnvironment): Promise<Response> {
-		const { pathname } = new URL(request.url);
-		if (pathname === "/api/images") {
-			return handleImages(request, env);
-		}
-		if (pathname.startsWith("/api/")) {
-			return jsonResponse({ error: "Not found." }, 404);
-		}
-		if (!env.ASSETS) {
-			return new Response("Static assets are not configured.", { status: 503 });
-		}
-		return env.ASSETS.fetch(request);
-	},
-};
+export default { async fetch(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname.startsWith("/api/")) { try { return await handleApi(request, env); } catch (e) { console.error("API request failed", e); return json({ error: "Request could not be completed" }, 500); } }
+  return env.ASSETS.fetch(request);
+} };
