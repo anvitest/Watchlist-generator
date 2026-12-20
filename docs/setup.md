@@ -37,7 +37,7 @@ The Worker selects the audience tag by request path, validates the signed Access
 
 ## 5. GitHub deployment
 
-Keep the existing repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the token needs permission to deploy Workers. The workflow builds and deploys only `apps/web` as `watchlist-generator`. Add the same Firebase `VITE_FIREBASE_*` values as GitHub Actions repository variables so the production bundle has Firebase configuration. Set the runtime Worker secrets in the Cloudflare dashboard after the Worker is created. Do not create a second Worker deployment pipeline.
+Keep the existing repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the token needs permission to deploy Workers. The workflow builds and deploys only `apps/web` as `watchlist-generator`. During the build it reads `VITE_FIREBASE_API_KEY` from GitHub Actions secrets and `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, and `VITE_FIREBASE_APP_ID` from repository variables. These values are embedded in the public client bundle. Set them in GitHub with those exact names so the deployed app can connect to Firebase. Set the runtime Worker secrets in the Cloudflare dashboard after the Worker is created. Do not create a second Worker deployment pipeline.
 
 ## 6. First end-to-end check
 
