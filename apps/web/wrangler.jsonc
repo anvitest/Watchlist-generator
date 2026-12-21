@@ -17,8 +17,5 @@
       "binding": "PUBLIC_BUCKET",
       "bucket_name": "watchlist-images"
     }
-  ],
-  "vars": {
-    "IMAGE_PUBLIC_BASE_URL": "https://pub-df0bc8c42abf4fea8a963feffdf3dc5f.r2.dev"
-  }
+  ]
 }
